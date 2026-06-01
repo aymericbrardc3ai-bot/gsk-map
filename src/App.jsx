@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect } from "react";
-import { supabase } from "./supabase.js";
+import * as api from "./api.js";
 
 // ─── constants ───────────────────────────────────────────────
 const SENTIMENT_COLORS = {
@@ -27,19 +27,6 @@ function fromDb(row) {
     budget:    row.budget,
     decision:  row.decision,
     parentId:  row.parent_id ?? null,
-  };
-}
-
-function toDb(node) {
-  return {
-    id:        node.id,
-    name:      node.name,
-    title:     node.title || "",
-    dept:      node.dept,
-    sentiment: node.sentiment,
-    budget:    node.budget,
-    decision:  node.decision,
-    parent_id: node.parentId ?? null,
   };
 }
 
@@ -266,28 +253,22 @@ export default function App() {
   const containerRef = useRef(null);
 
   const fetchNodes = async () => {
-    const { data, error } = await supabase
-      .from("stakeholders")
-      .select("*")
-      .order("id");
-    if (error) { setError(error.message); return; }
-    setNodes(data.map(fromDb));
-    setLastUpdated(new Date());
-    setError(null);
+    try {
+      const data = await api.listStakeholders();
+      setNodes(data.map(fromDb));
+      setLastUpdated(new Date());
+      setError(null);
+    } catch (err) {
+      setError(err.message);
+    }
   };
 
   useEffect(() => {
     fetchNodes().finally(() => setLoading(false));
 
-    // Real-time — all colleagues see changes instantly without refreshing
-    const channel = supabase
-      .channel("stakeholders-realtime")
-      .on("postgres_changes", { event: "*", schema: "public", table: "stakeholders" }, () => {
-        fetchNodes();
-      })
-      .subscribe();
-
-    return () => supabase.removeChannel(channel);
+    // Poll so colleagues see each other's edits without refreshing.
+    const interval = setInterval(fetchNodes, 5000);
+    return () => clearInterval(interval);
   }, []);
 
   const handleSave = async (form) => {
@@ -295,18 +276,11 @@ export default function App() {
     setError(null);
     try {
       if (form.id) {
-        const { error } = await supabase
-          .from("stakeholders")
-          .update(toDb(form))
-          .eq("id", form.id);
-        if (error) throw error;
+        await api.updateStakeholder(form);
       } else {
-        const maxId = nodes.length ? Math.max(...nodes.map(n => n.id)) : 0;
-        const { error } = await supabase
-          .from("stakeholders")
-          .insert(toDb({ ...form, id: maxId + 1 }));
-        if (error) throw error;
+        await api.createStakeholder(form);
       }
+      await fetchNodes();
       setEditing(null);
     } catch (err) {
       setError(err.message);
@@ -320,12 +294,9 @@ export default function App() {
     setSaving(true);
     setError(null);
     try {
-      const childIds = nodes.filter(n => n.parentId === id).map(n => n.id);
-      if (childIds.length) {
-        await supabase.from("stakeholders").delete().in("id", childIds);
-      }
-      const { error } = await supabase.from("stakeholders").delete().eq("id", id);
-      if (error) throw error;
+      // Direct reports cascade automatically on the server.
+      await api.deleteStakeholder(id);
+      await fetchNodes();
       setEditing(null);
     } catch (err) {
       setError(err.message);
